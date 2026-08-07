@@ -192,6 +192,11 @@
     gap: 10px;
     align-items: stretch;
   }
+  @keyframes wordDone {
+    0%, 100% { box-shadow: 0 2px 8px var(--shadow); }
+    50%      { box-shadow: 0 0 0 3px var(--lit), 0 2px 8px var(--shadow); }
+  }
+  .output-card.done { animation: wordDone .4s ease; }
   #out {
     flex: 1;
     min-height: 44px;
@@ -205,6 +210,7 @@
     overflow-wrap: anywhere;
     align-self: center;
   }
+  .out-ghost { color: var(--muted); }
   .caret {
     display: inline-block;
     width: 3px; height: 1.1em;
@@ -335,6 +341,9 @@
     <button class="icon-btn" id="themeBtn">
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path class="half-r" d="M12 4a8 8 0 0 1 0 16z" fill="currentColor" stroke="none"/><path class="half-l" d="M12 4a8 8 0 0 0 0 16z" fill="currentColor" stroke="none"/></svg>
     </button>
+    <button class="icon-btn" id="trainBtn" aria-label="Toggle training mode" aria-pressed="false">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>
+    </button>
   </div>
 
   <div class="output-card">
@@ -383,6 +392,8 @@ const wpmVal  = document.getElementById('wpmVal');
 const soundBtn = document.getElementById('soundBtn');
 const hapticBtn = document.getElementById('hapticBtn');
 const themeBtn  = document.getElementById('themeBtn');
+const trainBtn   = document.getElementById('trainBtn');
+const outputCard = document.querySelector('.output-card');
 
 const nodeEls = {}, edgeEls = {};
 document.querySelectorAll('[data-node]').forEach(el => nodeEls[el.dataset.node] = el);
@@ -518,21 +529,92 @@ function renderBuffer(str, pending) {
 let output = '';
 function renderOutput() {
   outEl.replaceChildren();
-  if (output) outEl.append(document.createTextNode(output));
-  const caret = document.createElement('span');
-  caret.className = 'caret';
-  outEl.appendChild(caret);
+  if (trainingMode) {
+    const typed = targetWord.slice(0, targetIndex);
+    const rest  = targetWord.slice(targetIndex);
+    if (typed) outEl.append(document.createTextNode(typed));
+    const caret = document.createElement('span');
+    caret.className = 'caret';
+    outEl.appendChild(caret);
+    if (rest) {
+      const ghost = document.createElement('span');
+      ghost.className = 'out-ghost';
+      ghost.textContent = rest;
+      outEl.appendChild(ghost);
+    }
+  } else {
+    if (output) outEl.append(document.createTextNode(output));
+    const caret = document.createElement('span');
+    caret.className = 'caret';
+    outEl.appendChild(caret);
+  }
   outEl.scrollTop = outEl.scrollHeight;
 }
 
-document.getElementById('clear').addEventListener('click', () => {
-  output = '';
+/* ---------- Training mode ---------- */
+const WORDS = [
+  'CAT','DOG','SHIP','WAVE','HONEY','QUIET','FOX','MOON','STAR','TREE',
+  'RIVER','CLOUD','STONE','LIGHT','WATER','EARTH','HOUSE','MOUSE','TABLE','CHAIR',
+  'PLANE','TRAIN','BEACH','OCEAN','FIELD','FOREST','BRIDGE','CASTLE','DRAGON','KNIGHT',
+  'WIZARD','ROBOT','PLANET','ROCKET','GARDEN','FLOWER','ISLAND','DESERT','JUNGLE','VALLEY',
+  'WINTER','SUMMER','AUTUMN','MONDAY','FRIDAY','YELLOW','PURPLE','ORANGE','SILVER','GOLDEN'
+];
+let trainingMode = false;
+let targetWord = '';
+let targetIndex = 0;
+let lastWord = null;
+let trainTimer = null;   // pending "load next word" delay after a word completes
+
+function pickWord() {
+  let w;
+  do { w = WORDS[Math.floor(Math.random() * WORDS.length)]; } while (w === lastWord && WORDS.length > 1);
+  lastWord = w;
+  return w;
+}
+function nextTrainingWord() {
+  trainTimer = null;
+  targetWord = pickWord();
+  targetIndex = 0;
+  renderOutput();
+}
+function flashSuccess() {
+  outputCard.classList.add('done');
+  setTimeout(() => outputCard.classList.remove('done'), 400);
+}
+
+trainBtn.addEventListener('click', () => {
+  trainingMode = !trainingMode;
+  trainBtn.setAttribute('aria-pressed', String(trainingMode));
+
+  // mode switch, not a mistake — reset in-flight keying state without fail()'s error feedback
+  buffer = '';
+  renderBuffer('', false);
+  clearHighlights();
+  clearTimeout(gapTimer);
   clearTimeout(wordTimer);
+  clearTimeout(holdTimer);
+  clearTimeout(trainTimer);
+  trainTimer = null;
+  outputCard.classList.remove('done');
+
+  if (trainingMode) { targetWord = pickWord(); targetIndex = 0; }
+  renderOutput();
+});
+
+document.getElementById('clear').addEventListener('click', () => {
+  clearTimeout(wordTimer);
+  clearTimeout(trainTimer); trainTimer = null;
+  outputCard.classList.remove('done');
+  if (trainingMode) targetIndex = 0;
+  else output = '';
   renderOutput();
 });
 document.getElementById('bksp').addEventListener('click', () => {
-  output = output.slice(0, -1);
   clearTimeout(wordTimer);
+  clearTimeout(trainTimer); trainTimer = null;
+  outputCard.classList.remove('done');
+  if (trainingMode) { if (targetIndex > 0) targetIndex--; }
+  else output = output.slice(0, -1);
   renderOutput();
 });
 
@@ -541,7 +623,7 @@ let down = false, downAt = 0, buffer = '';
 let holdTimer = null, gapTimer = null, wordTimer = null;
 
 function keyDown() {
-  if (down) return;
+  if (down || trainTimer) return;
   down = true;
   clearTimeout(gapTimer);
   clearTimeout(wordTimer);
@@ -588,6 +670,18 @@ function commitLetter() {
   renderBuffer('', false);
   clearHighlights();
   if (!letter) { fail(true); return; }
+
+  if (trainingMode) {
+    if (letter !== targetWord[targetIndex]) { fail(true); return; }
+    vibrate(20);
+    targetIndex++;
+    renderOutput();
+    if (targetIndex === targetWord.length) {
+      flashSuccess();
+      trainTimer = setTimeout(nextTrainingWord, 650);
+    }
+    return;
+  }
 
   vibrate(20);
 
